@@ -6,10 +6,16 @@ import time
 
 from homeassistant.components.switch import SwitchEntity
 from homeassistant.core import HomeAssistant
+from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.config_entries import ConfigEntry
 from .const import DOMAIN, DEBUG_INFO
-from .pentaircloud import PentairCloudHub, PentairDevice, PentairPumpProgram
+from .pentaircloud import (
+    PentairCloudHub,
+    PentairDevice,
+    PentairPumpProgram,
+    SCHEDULE_DISABLED,
+)
 from logging import Logger
 
 _LOGGER = logging.getLogger(__name__)
@@ -31,6 +37,8 @@ async def async_setup_entry(
     for device in devices:
         for program in device.programs:
             cloud_devices.append(PentairCloudSwitch(_LOGGER, hub, device, program))
+            if program.program_type == 0:  # Schedule
+                cloud_devices.append(PentairScheduleSwitch(hub, device, program))
     async_add_entities(cloud_devices)
 
 
@@ -161,3 +169,57 @@ class PentairCloudSwitch(SwitchEntity):
                 + self.pentair_device.pentair_device_id
                 + " Called UPDATE"
             )
+
+
+class PentairScheduleSwitch(SwitchEntity):
+    """Arms or disarms a program's own schedule without starting the program."""
+
+    _attr_icon = "mdi:calendar-clock"
+    # Created disabled: switching off the wrong schedule stops filtration.
+    _attr_entity_registry_enabled_default = False
+
+    def __init__(
+        self,
+        hub: PentairCloudHub,
+        pentair_device: PentairDevice,
+        pentair_program: PentairPumpProgram,
+    ) -> None:
+        self.hub = hub
+        self.pentair_device = pentair_device
+        self.pentair_program = pentair_program
+        device_key = f"pentair_{pentair_device.pentair_device_id}"
+        self._attr_unique_id = f"{device_key}_{pentair_program.id}_schedule"
+        self._attr_name = (
+            f"Pentair {pentair_device.nickname} - P{pentair_program.id}"
+            f" / {pentair_program.name} schedule"
+        )
+        self._attr_device_info = {"identifiers": {(DOMAIN, device_key)}}
+
+    @property
+    def available(self) -> bool:
+        return self.pentair_program.enable_value is not None
+
+    @property
+    def is_on(self) -> bool:
+        return self.pentair_program.enable_value != SCHEDULE_DISABLED
+
+    @property
+    def extra_state_attributes(self) -> dict:
+        return {"enable_value": self.pentair_program.enable_value}
+
+    def _set(self, enabled: bool) -> None:
+        try:
+            self.hub.set_schedule_enabled(
+                self.pentair_device.pentair_device_id, self.pentair_program, enabled
+            )
+        except Exception as err:
+            raise HomeAssistantError(f"Pentair schedule change failed: {err}") from err
+
+    def turn_on(self, **kwargs) -> None:
+        self._set(True)
+
+    def turn_off(self, **kwargs) -> None:
+        self._set(False)
+
+    def update(self) -> None:
+        self.hub.update_pentair_devices_status()

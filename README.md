@@ -20,6 +20,8 @@ For every compatible pump (`IF31` / IntelliFlo3 VSF) the integration creates:
 
 **Switches** — one per configured program: start/stop the program and see whether it is currently running.
 
+**Schedule switches** — one per program of type *Schedule*, disabled by default: arm or disarm the program's own schedule, like the Schedule Enabled/Disabled toggle in the Pentair Home app. Turning a program switch off only stops the current run; the program still starts at its next scheduled time.
+
 **Sensors** — live telemetry, refreshed on each poll (~60s):
 
 | Entity | Unit | Source field | Notes |
