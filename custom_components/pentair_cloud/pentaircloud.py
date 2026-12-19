@@ -19,6 +19,10 @@ PENTAIR_DEVICES_PATH = "/device/device-service/user/devices"
 PENTAIR_DEVICES_2_PATH = "/device2/device2-service/user/device"
 PENTAIR_DEVICE_SERVICE_PATH = "/device/device-service/user/device/"
 UPDATE_MIN_SECONDS = 60  # Minimum time between two update requests
+# zp<N>e10 ("Program enable") values. An armed schedule reads 1. 2 stops the
+# current run but leaves the schedule armed (it reads 1 again afterwards).
+SCHEDULE_DISABLED = 0
+SCHEDULE_ENABLED = 1
 PROGRAM_START_MIN_SECONDS = 30  # Minimum time between two requests to start a program
 REQUEST_TIMEOUT = 30  # Seconds before an HTTP request to the Pentair Cloud API is aborted
 AWS_CREDENTIALS_REFRESH_MARGIN = 300  # Refresh AWS credentials this many seconds before they expire
@@ -30,6 +34,7 @@ class PentairPumpProgram:
     ) -> None:
         self.id = id
         self.name = name
+        self.enable_value = None  # zp<N>e10 as last reported (None = not reported)
         self.program_type = program_type  # 0=Schedule, 1=Interval, 2=Manual
         if running_program == id:
             self.running = True
@@ -116,6 +121,15 @@ class PentairDevice:
                 + "psi alarm_code="
                 + str(self.alarm_code)
             )
+
+    def update_enable_value(self, id: int, value) -> None:
+        """Store the reported zp<N>e10 value of a program."""
+        for program in self.programs:
+            if program.id == id:
+                try:
+                    program.enable_value = int(value)
+                except (TypeError, ValueError):
+                    program.enable_value = None
 
     def update_program(
         self, id: int, name: str, program_type: int, running_program: int
@@ -385,6 +399,12 @@ class PentairCloudHub:
                                             program_type,
                                             running_program,
                                         )
+                                        device.update_enable_value(
+                                            i,
+                                            device_response["fields"]
+                                            .get("zp" + str(i) + "e10", {})
+                                            .get("value"),
+                                        )
 
                 except Exception as err:
                     self.LOGGER.error(
@@ -412,6 +432,26 @@ class PentairCloudHub:
                 self.LOGGER.info(
                     "Pentair Cloud - Update Devices Status Requested but before min time"
                 )
+
+    def set_schedule_enabled(
+        self, deviceId: str, program: PentairPumpProgram, enabled: bool
+    ) -> None:
+        """Arm or disarm a program's own schedule. Raises if Pentair refuses."""
+        value = SCHEDULE_ENABLED if enabled else SCHEDULE_DISABLED
+        self.populate_AWS_token()
+        if self.AWS_TOKEN is None:
+            raise RuntimeError("No Pentair Cloud token")
+        response = requests.put(
+            PENTAIR_ENDPOINT + PENTAIR_DEVICE_SERVICE_PATH + deviceId,
+            auth=self.get_AWS_auth(),
+            headers=self.get_pentair_header(),
+            timeout=REQUEST_TIMEOUT,
+            data='{"payload":{"zp' + str(program.id) + 'e10":"' + str(value) + '"}}',
+        )
+        code = (response.json().get("data") or {}).get("code")
+        if code != "set_device_success":
+            raise RuntimeError("Pentair Cloud refused the schedule change: " + str(code))
+        program.enable_value = value
 
     def start_program(self, deviceId: str, program_id: int) -> None:
         device = None
